@@ -12,12 +12,16 @@ jobs:
         include:
           - target: x86_64-unknown-linux-musl
             artifact: acs-linux-x86_64
+            rustflags: ""
           - target: aarch64-unknown-linux-musl
             artifact: acs-linux-aarch64
+            rustflags: ""
           - target: x86_64-pc-windows-gnu
             artifact: acs-windows-x86_64.exe
+            rustflags: ""
           - target: aarch64-pc-windows-gnullvm
             artifact: acs-windows-aarch64.exe
+            rustflags: "-C link-arg=-lunwind"
 
     steps:
       - uses: actions/checkout@v4
@@ -37,6 +41,8 @@ jobs:
         run: pip3 install ziglang && cargo install cargo-zigbuild --locked
 
       - name: Build
+        env:
+          RUSTFLAGS: ${{ matrix.rustflags }}
         run: cargo zigbuild --release --target ${{ matrix.target }}
 
       - name: Collect binary
