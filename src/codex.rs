@@ -4,10 +4,6 @@ use std::path::PathBuf;
 use toml::Value;
 
 use crate::config::{expand_path, Provider};
-use crate::fields::{
-    DEFAULT_MODEL_AUTO_COMPACT_TOKEN_LIMIT, DEFAULT_MODEL_CONTEXT_WINDOW,
-};
-
 const CLEAR_CONTENT_DIRS: &[&str] = &[
     "sessions",
     "shell_snapshots",
@@ -45,66 +41,51 @@ pub fn write_config(home: &str, value: &Value) -> Result<(), AcsError> {
 
 pub fn apply_provider(home: &str, provider: &Provider) -> Result<(), AcsError> {
     let path = config_path(home)?;
-    let context_window = parse_positive_limit(
-        "model_context_window",
-        provider
-            .get("model_context_window")
-            .unwrap_or(DEFAULT_MODEL_CONTEXT_WINDOW),
-        &path,
-    )?;
-    let auto_compact_limit = parse_positive_limit(
-        "model_auto_compact_token_limit",
-        provider
-            .get("model_auto_compact_token_limit")
-            .unwrap_or(DEFAULT_MODEL_AUTO_COMPACT_TOKEN_LIMIT),
-        &path,
-    )?;
-    if auto_compact_limit >= context_window {
-        return Err(ConfigError::parse(
-            &path,
-            "model_auto_compact_token_limit must be less than model_context_window",
-        )
-        .into());
+    let context_window = provider
+        .get("model_context_window")
+        .map(|value| parse_positive_limit("model_context_window", value, &path))
+        .transpose()?;
+    let auto_compact_limit = provider
+        .get("model_auto_compact_token_limit")
+        .map(|value| parse_positive_limit("model_auto_compact_token_limit", value, &path))
+        .transpose()?;
+    if let (Some(auto_compact_limit), Some(context_window)) = (auto_compact_limit, context_window) {
+        if auto_compact_limit >= context_window {
+            return Err(ConfigError::parse(
+                &path,
+                "model_auto_compact_token_limit must be less than model_context_window",
+            )
+            .into());
+        }
     }
     let mut value = read_config(home)?;
     let table = value
         .as_table_mut()
         .ok_or_else(|| ConfigError::parse(&path, "config.toml is not a TOML table"))?;
 
-    // Clear stale top-level fields. base_url, requires_openai_auth, openai_api_key
-    // only live in [model_providers.name] and auth.json respectively.
+    // Clear stale top-level fields. Provider transport and bearer credentials
+    // live in [model_providers.name].
     for key in &[
         "model",
         "model_provider",
-        "disable_response_storage",
         "model_reasoning_effort",
+        "model_reasoning_summary",
+        "model_verbosity",
         "model_context_window",
         "model_auto_compact_token_limit",
+        "model_auto_compact_token_limit_scope",
         "base_url",
-        "requires_openai_auth",
-        "openai_api_key",
     ] {
         table.remove(*key);
     }
 
-    // Top-level fields: model, model_provider, model reasoning, context limits, and storage.
-    let key_map: &[(&str, bool)] = &[
+    // Top-level model selection and context fields.
+    let key_map = [
         ("model", false),
         ("model_provider", false),
         ("model_reasoning_effort", false),
-        ("model_context_window", false),
-        ("model_auto_compact_token_limit", false),
-        ("disable_response_storage", true),
     ];
-    for &(toml_key, is_bool) in key_map {
-        if toml_key == "model_context_window" {
-            table.insert(toml_key.to_string(), Value::Integer(context_window));
-            continue;
-        }
-        if toml_key == "model_auto_compact_token_limit" {
-            table.insert(toml_key.to_string(), Value::Integer(auto_compact_limit));
-            continue;
-        }
+    for &(toml_key, is_bool) in &key_map {
         if let Some(val) = provider.fields.get(toml_key) {
             if !val.is_empty() {
                 if is_bool {
@@ -115,8 +96,26 @@ pub fn apply_provider(home: &str, provider: &Provider) -> Result<(), AcsError> {
             }
         }
     }
+    for key in [
+        "model_reasoning_summary",
+        "model_verbosity",
+        "model_auto_compact_token_limit_scope",
+    ] {
+        if let Some(value) = provider.get(key).filter(|value| !value.is_empty()) {
+            table.insert(key.to_string(), Value::String(value.to_string()));
+        }
+    }
+    if let Some(value) = context_window {
+        table.insert("model_context_window".to_string(), Value::Integer(value));
+    }
+    if let Some(value) = auto_compact_limit {
+        table.insert(
+            "model_auto_compact_token_limit".to_string(),
+            Value::Integer(value),
+        );
+    }
 
-    // [model_providers.<name>] section — base_url, requires_openai_auth, wire_api ONLY here
+    // [model_providers.<name>] section.
     let base_url = provider.get("base_url").ok_or_else(|| {
         ConfigError::parse(config_path(home).unwrap_or_default(), "provider missing required field: base_url")
     })?;
@@ -126,10 +125,6 @@ pub fn apply_provider(home: &str, provider: &Provider) -> Result<(), AcsError> {
         .ok_or_else(|| {
             ConfigError::parse(config_path(home).unwrap_or_default(), "provider missing required field: model_provider")
         })?;
-    let requires_auth = provider
-        .get("requires_openai_auth")
-        .map(|v| v == "true")
-        .unwrap_or(true);
     let wire_api = provider.get("wire_api");
 
     let mp = table
@@ -144,41 +139,45 @@ pub fn apply_provider(home: &str, provider: &Provider) -> Result<(), AcsError> {
         .ok_or_else(|| ConfigError::parse(config_path(home).unwrap_or_default(), "model_providers entry is not a TOML table"))?;
     pt.insert("name".to_string(), Value::String(provider_name.to_string()));
     pt.insert("base_url".to_string(), Value::String(base_url.to_string()));
-    pt.insert("requires_openai_auth".to_string(), Value::Boolean(requires_auth));
+    for key in ["requires_openai_auth", "auth", "env_key", "experimental_bearer_token", "http_headers"] {
+        pt.remove(key);
+    }
     if let Some(w) = wire_api {
         if !w.is_empty() {
             pt.insert("wire_api".to_string(), Value::String(w.to_string()));
         }
     }
-
-    // Write auth.json — OPENAI_API_KEY lives here, never in config.toml
-    if let Some(api_key) = provider.get("openai_api_key") {
-        // Decode API key if stored in keyring
-        let decoded_key = crate::keyring::decode_api_key(api_key)
-            .unwrap_or_else(|e| {
-                eprintln!("Warning: failed to read API key from keyring: {}. Using value as-is.", e);
-                api_key.to_string()
-            });
-
-        let auth_dir = PathBuf::from(expand_path(home)?);
-        std::fs::create_dir_all(&auth_dir).map_err(|e| ConfigError::dir_create(&auth_dir, e))?;
-        let auth = serde_json::json!({
-            "OPENAI_API_KEY": decoded_key
+    if let Some(token) = provider.get("experimental_bearer_token") {
+        let token = crate::keyring::decode_api_key(token).unwrap_or_else(|e| {
+            eprintln!("Warning: failed to read bearer token from keyring: {}. Using value as-is.", e);
+            token.to_string()
         });
-        let auth_path = auth_dir.join("auth.json");
-        let content = serde_json::to_string_pretty(&auth)
-            .map_err(|e| ConfigError::serialize(e.to_string()))?;
-        std::fs::write(&auth_path, content).map_err(|e| ConfigError::save(&auth_path, e))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mut perms = std::fs::metadata(&auth_path)
-                .map_err(|e| ConfigError::permissions(&auth_path, e))?
-                .permissions();
-            perms.set_mode(0o600);
-            std::fs::set_permissions(&auth_path, perms)
-                .map_err(|e| ConfigError::permissions(&auth_path, e))?;
+        pt.insert("experimental_bearer_token".to_string(), Value::String(token));
+    }
+    if let Some(headers) = provider.get("http_headers") {
+        let json: serde_json::Value = serde_json::from_str(headers)
+            .map_err(|e| ConfigError::parse(&path, format!("http_headers must be a JSON object: {e}")))?;
+        let object = json.as_object().ok_or_else(|| {
+            ConfigError::parse(&path, "http_headers must be a JSON object with string values")
+        })?;
+        let mut table_headers = toml::Table::new();
+        for (key, value) in object {
+            let value = value.as_str().ok_or_else(|| {
+                ConfigError::parse(&path, "http_headers must be a JSON object with string values")
+            })?;
+            table_headers.insert(key.clone(), Value::String(value.to_string()));
         }
+        pt.insert("http_headers".to_string(), Value::Table(table_headers));
+    }
+
+    let features = table
+        .entry("features".to_string())
+        .or_insert_with(|| Value::Table(toml::Table::new()));
+    let features = features
+        .as_table_mut()
+        .ok_or_else(|| ConfigError::parse(&path, "features is not a TOML table"))?;
+    for key in ["api_key_model_discovery", "image_generation", "goals"] {
+        features.insert(key.to_string(), Value::Boolean(true));
     }
 
     write_config(home, &value)
@@ -261,7 +260,7 @@ mod tests {
 model_provider = "openai"
 base_url = "https://api.openai.com/v1"
 requires_openai_auth = true
-openai_api_key = "sk-old-key"
+experimental_bearer_token = "sk-old-key"
 model = "gpt-4"
 "#,
         )
@@ -275,7 +274,7 @@ model = "gpt-4"
             "https://api.openai.com/v1"
         );
         assert!(loaded["requires_openai_auth"].as_bool().unwrap());
-        assert_eq!(loaded["openai_api_key"].as_str().unwrap(), "sk-old-key");
+        assert_eq!(loaded["experimental_bearer_token"].as_str().unwrap(), "sk-old-key");
         assert_eq!(loaded["model"].as_str().unwrap(), "gpt-4");
     }
 
@@ -296,7 +295,8 @@ model = "gpt-4"
                 "base_url".to_string(),
                 "https://custom.api.com/v1".to_string(),
             );
-            f.insert("openai_api_key".to_string(), "sk-custom-key".to_string());
+            f.insert("experimental_bearer_token".to_string(), "sk-custom-key".to_string());
+            f.insert("http_headers".to_string(), r#"{"X-API-Key":"header-key"}"#.to_string());
             f.insert("model_provider".to_string(), "custom-provider".to_string());
             f.insert("requires_openai_auth".to_string(), "true".to_string());
             f
@@ -312,16 +312,18 @@ model = "gpt-4"
         // base_url, requires_openai_auth only in [model_providers.custom-provider]
         assert!(loaded.get("base_url").is_none());
         assert!(loaded.get("requires_openai_auth").is_none());
-        assert!(loaded.get("openai_api_key").is_none());
+        assert!(loaded.get("experimental_bearer_token").is_none());
         let mp = &loaded["model_providers"]["custom-provider"];
         assert_eq!(
             mp["base_url"].as_str().unwrap(),
             "https://custom.api.com/v1"
         );
-        assert!(mp["requires_openai_auth"].as_bool().unwrap());
-        // auth.json has the API key
-        let auth_content = fs::read_to_string(home_dir.join("auth.json")).unwrap();
-        assert!(auth_content.contains("sk-custom-key"));
+        assert_eq!(mp["experimental_bearer_token"].as_str(), Some("sk-custom-key"));
+        assert_eq!(mp["http_headers"]["X-API-Key"].as_str(), Some("header-key"));
+        assert!(loaded["features"]["api_key_model_discovery"].as_bool().unwrap());
+        assert!(loaded["features"]["image_generation"].as_bool().unwrap());
+        assert!(loaded["features"]["goals"].as_bool().unwrap());
+        assert!(!home_dir.join("auth.json").exists());
     }
 
     #[test]
@@ -347,7 +349,7 @@ requires_openai_auth = true
         let provider = make_provider({
             let mut f = std::collections::HashMap::new();
             f.insert("base_url".to_string(), "https://new.api.com/v1".to_string());
-            f.insert("openai_api_key".to_string(), "sk-new".to_string());
+            f.insert("experimental_bearer_token".to_string(), "sk-new".to_string());
             f.insert("model_provider".to_string(), "new-provider".to_string());
             f.insert("requires_openai_auth".to_string(), "true".to_string());
             f
@@ -388,7 +390,7 @@ requires_openai_auth = true
                 "base_url".to_string(),
                 "https://api.example.com".to_string(),
             );
-            f.insert("openai_api_key".to_string(), "sk-key".to_string());
+            f.insert("experimental_bearer_token".to_string(), "sk-key".to_string());
             f.insert("model_provider".to_string(), "p".to_string());
             f.insert("model_reasoning_effort".to_string(), "high".to_string());
             f.insert("requires_openai_auth".to_string(), "true".to_string());
@@ -401,7 +403,7 @@ requires_openai_auth = true
     }
 
     #[test]
-    fn test_apply_provider_uses_default_context_limits_for_legacy_provider() {
+    fn test_apply_provider_leaves_context_limits_unset_for_legacy_provider() {
         let dir = setup_temp_home();
         let home_dir = dir.join(".codex");
         fs::create_dir_all(&home_dir).unwrap();
@@ -418,8 +420,8 @@ requires_openai_auth = true
         apply_provider("~/.codex", &provider).unwrap();
 
         let loaded = read_config("~/.codex").unwrap();
-        assert_eq!(loaded["model_context_window"].as_integer(), Some(1_000_000));
-        assert_eq!(loaded["model_auto_compact_token_limit"].as_integer(), Some(900_000));
+        assert!(loaded.get("model_context_window").is_none());
+        assert!(loaded.get("model_auto_compact_token_limit").is_none());
     }
 
     #[test]
@@ -443,64 +445,6 @@ requires_openai_auth = true
     }
 
     #[test]
-    fn test_apply_provider_with_disable_response_storage_true() {
-        let dir = setup_temp_home();
-        let home_dir = dir.join(".codex");
-        fs::create_dir_all(&home_dir).unwrap();
-        let _guard = home_lock();
-        env::set_var("HOME", dir.to_str().unwrap());
-
-        let toml_val: toml::Value = toml::from_str("").unwrap();
-        write_config("~/.codex", &toml_val).unwrap();
-
-        let provider = make_provider({
-            let mut f = std::collections::HashMap::new();
-            f.insert(
-                "base_url".to_string(),
-                "https://api.example.com".to_string(),
-            );
-            f.insert("openai_api_key".to_string(), "sk-key".to_string());
-            f.insert("model_provider".to_string(), "p".to_string());
-            f.insert("disable_response_storage".to_string(), "true".to_string());
-            f.insert("requires_openai_auth".to_string(), "true".to_string());
-            f
-        });
-        apply_provider("~/.codex", &provider).unwrap();
-
-        let loaded = read_config("~/.codex").unwrap();
-        assert!(loaded["disable_response_storage"].as_bool().unwrap());
-    }
-
-    #[test]
-    fn test_apply_provider_with_disable_response_storage_false() {
-        let dir = setup_temp_home();
-        let home_dir = dir.join(".codex");
-        fs::create_dir_all(&home_dir).unwrap();
-        let _guard = home_lock();
-        env::set_var("HOME", dir.to_str().unwrap());
-
-        let toml_val: toml::Value = toml::from_str("").unwrap();
-        write_config("~/.codex", &toml_val).unwrap();
-
-        let provider = make_provider({
-            let mut f = std::collections::HashMap::new();
-            f.insert(
-                "base_url".to_string(),
-                "https://api.example.com".to_string(),
-            );
-            f.insert("openai_api_key".to_string(), "sk-key".to_string());
-            f.insert("model_provider".to_string(), "p".to_string());
-            f.insert("disable_response_storage".to_string(), "false".to_string());
-            f.insert("requires_openai_auth".to_string(), "true".to_string());
-            f
-        });
-        apply_provider("~/.codex", &provider).unwrap();
-
-        let loaded = read_config("~/.codex").unwrap();
-        assert!(!loaded["disable_response_storage"].as_bool().unwrap());
-    }
-
-    #[test]
     fn test_apply_provider_sets_model_from_provider() {
         let dir = setup_temp_home();
         let home_dir = dir.join(".codex");
@@ -517,7 +461,7 @@ requires_openai_auth = true
                 "base_url".to_string(),
                 "https://api.example.com".to_string(),
             );
-            f.insert("openai_api_key".to_string(), "sk-key".to_string());
+            f.insert("experimental_bearer_token".to_string(), "sk-key".to_string());
             f.insert("model".to_string(), "gpt-5.5".to_string());
             f.insert("model_provider".to_string(), "p".to_string());
             f.insert("requires_openai_auth".to_string(), "true".to_string());
@@ -548,7 +492,6 @@ requires_openai_auth = true
         env::set_var("HOME", dir.to_str().unwrap());
 
         fs::write(home_dir.join("config.toml"), "model = \"gpt-5\"\n").unwrap();
-        fs::write(home_dir.join("auth.json"), "{}").unwrap();
         fs::write(home_dir.join("history.jsonl"), "history").unwrap();
         fs::write(home_dir.join("keep.txt"), "keep").unwrap();
 
@@ -564,7 +507,6 @@ requires_openai_auth = true
 
         assert_eq!(stats.removed, 13);
         assert!(home_dir.join("config.toml").exists());
-        assert!(home_dir.join("auth.json").exists());
         assert!(!home_dir.join("history.jsonl").exists());
         assert!(home_dir.join("keep.txt").exists());
         for name in CLEAR_CONTENT_DIRS.iter().copied() {

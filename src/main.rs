@@ -7,7 +7,7 @@ mod config;
 mod errors;
 mod fields;
 mod import_;
-mod gemini;
+mod agy;
 mod keyring;
 mod prompts;
 mod provider;
@@ -18,7 +18,7 @@ pub(crate) static HOME_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 use anyhow::Result;
 use clap::Parser;
-use cli::{ClaudeAction, CodexAction, Command, GeminiAction};
+use cli::{AgyAction, ClaudeAction, CodexAction, Command};
 use colored::*;
 use std::collections::HashMap;
 use std::io::{self, Write};
@@ -104,29 +104,28 @@ impl ToolAction for CodexAction {
     }
 }
 
-impl ToolAction for GeminiAction {
+impl ToolAction for AgyAction {
     fn is_clear(&self) -> Option<bool> {
-        None // Gemini doesn't support clear
+        None
     }
 
     fn extract_action(&self) -> ActionType {
         match self {
-            GeminiAction::List => ActionType::List,
-            GeminiAction::Use { provider, yes } => ActionType::Use { provider: provider.clone(), yes: *yes },
-            GeminiAction::Add { name, fields, yes } => ActionType::Add {
+            AgyAction::List => ActionType::List,
+            AgyAction::Use { provider, yes } => ActionType::Use { provider: provider.clone(), yes: *yes },
+            AgyAction::Add { name, fields, yes } => ActionType::Add {
                 name: name.clone(),
                 fields: fields.clone().into(),
                 yes: *yes
             },
-            GeminiAction::Remove { provider, yes } => ActionType::Remove { provider: provider.clone(), yes: *yes },
-            GeminiAction::Config { provider, home, fields, rename, yes } => ActionType::Config {
+            AgyAction::Remove { provider, yes } => ActionType::Remove { provider: provider.clone(), yes: *yes },
+            AgyAction::Config { provider, home, fields, rename, yes } => ActionType::Config {
                 provider: provider.clone(),
                 home: home.clone(),
                 fields: fields.clone().into(),
                 rename: rename.clone(),
                 yes: *yes
             },
-            GeminiAction::Test => ActionType::Test,
         }
     }
 }
@@ -182,7 +181,7 @@ fn main() -> Result<()> {
     match cli.command {
         Command::Claude { action } => handle_claude(action)?,
         Command::Codex  { action } => handle_codex(action)?,
-        Command::Gemini { action } => handle_gemini(action)?,
+        Command::Agy { action } => handle_agy(action)?,
         Command::Status => cmd_status()?,
         Command::Import { path, force } => cmd_import(&path, force)?,
         Command::Export { path } => cmd_export(&path)?,
@@ -198,22 +197,34 @@ fn handle_codex(action: CodexAction) -> Result<(), AcsError> {
     handle_tool("codex", action)
 }
 
-fn handle_gemini(action: GeminiAction) -> Result<(), AcsError> {
-    handle_tool("gemini", action)
+fn handle_agy(action: AgyAction) -> Result<(), AcsError> {
+    handle_tool("agy", action)
 }
 
-fn provider_args_to_map<'a>(f: &'a cli::ProviderArgs) -> std::collections::HashMap<&'static str, &'a str> {
+fn provider_args_to_map(f: &cli::ProviderArgs) -> std::collections::HashMap<&'static str, &str> {
     [
         ("base-url",         f.base_url.as_deref()),
         ("api-key",          f.api_key.as_deref()),
+        ("auth-token",       f.auth_token.as_deref()),
         ("model",            f.model.as_deref()),
+        ("default-model",    f.default_model.as_deref()),
         ("subagent-model",   f.subagent_model.as_deref()),
+        ("subagent-model-force", f.subagent_model_force.as_deref()),
+        ("max-context-tokens", f.max_context_tokens.as_deref()),
         ("haiku-model",      f.haiku_model.as_deref()),
         ("sonnet-model",     f.sonnet_model.as_deref()),
         ("opus-model",       f.opus_model.as_deref()),
         ("reasoning-effort", f.reasoning_effort.as_deref()),
+        ("reasoning-summary", f.reasoning_summary.as_deref()),
+        ("verbosity", f.verbosity.as_deref()),
         ("model-context-window", f.model_context_window.as_deref()),
         ("model-auto-compact-token-limit", f.model_auto_compact_token_limit.as_deref()),
+        ("model-auto-compact-token-limit-scope", f.model_auto_compact_token_limit_scope.as_deref()),
+        ("experimental-bearer-token", f.experimental_bearer_token.as_deref()),
+        ("http-headers", f.http_headers.as_deref()),
+        ("auth-method", f.auth_method.as_deref()),
+        ("id-token-email", f.id_token_email.as_deref()),
+        ("token", f.token.as_deref()),
     ]
     .into_iter()
     .filter_map(|(k, v)| v.map(|val| (k, val)))
@@ -269,33 +280,22 @@ fn apply_provider_for(
     match tool_name {
         "claude" => claude::apply_provider(home, provider),
         "codex" => codex::apply_provider(home, provider),
-        "gemini" => gemini::apply_provider(home, provider),
+        "agy" => agy::apply_provider(home, provider),
         _ => unreachable!(),
     }
 }
 
-/// Get API key field name for a tool
-fn api_key_field_for(tool_name: &str) -> &'static str {
-    match tool_name {
-        "claude" => "ANTHROPIC_AUTH_TOKEN",
-        "codex" => "openai_api_key",
-        "gemini" => "GEMINI_API_KEY",
-        _ => "",
-    }
-}
-
-/// Encode API key in fields if present
+/// Encode secret credentials in fields if present
 fn encode_api_key_in_fields(
     tool_name: &str,
     provider_name: &str,
     fields: &mut HashMap<String, String>,
     use_keyring: bool,
 ) {
-    let key_field = api_key_field_for(tool_name);
-    if !key_field.is_empty() {
-        if let Some(api_key) = fields.get(key_field) {
-            let encoded = keyring::encode_api_key(tool_name, provider_name, api_key, use_keyring);
-            fields.insert(key_field.to_string(), encoded);
+    for field in fields::fields_for(tool_name).iter().filter(|field| field.secret) {
+        if let Some(secret) = fields.get(field.key) {
+            let encoded = keyring::encode_api_key(tool_name, provider_name, secret, use_keyring);
+            fields.insert(field.key.to_string(), encoded);
         }
     }
 }
@@ -321,14 +321,18 @@ fn cmd_list(tool_name: &str, tool: &config::ToolConfig) -> Result<(), AcsError> 
         let provider = &tool.providers[name];
         let active = if *name == tool.active { "*" } else { " " };
         let model = provider.model(tool_name).unwrap_or("");
-        let url = provider.base_url().trim_end_matches('/');
+        let detail = if tool_name == "agy" {
+            provider.get("id_token_email").unwrap_or("")
+        } else {
+            provider.base_url().trim_end_matches('/')
+        };
 
         println!(
             "{} {:<12} {:<24} {}",
             active.yellow().bold(),
             name,
             model,
-            url
+            detail
         );
     }
     Ok(())
@@ -387,11 +391,11 @@ fn cmd_use(tool_name: &str, cfg: &mut config::AcsConfig, provider: Option<&str>,
     let tool = cfg.get_tool(tool_name);
     let name = select_provider(tool_name, tool, provider, "use")?;
 
-    if name != tool.active {
-        if !prompts::confirm(&format!("Switch {} to provider \"{}\"?", tool_name, name), yes)? {
-            println!("Cancelled.");
-            return Ok(());
-        }
+    if name != tool.active
+        && !prompts::confirm(&format!("Switch {} to provider \"{}\"?", tool_name, name), yes)?
+    {
+        println!("Cancelled.");
+        return Ok(());
     }
 
     let provider_obj = provider::set_active(tool_name, cfg, &name)?;
@@ -591,18 +595,21 @@ fn cmd_config(
         let mut updated_fields = p.fields.clone();
 
         // Apply pending changes
-        let api_key_field = api_key_field_for(tool_name);
-        let mut api_key_updated = false;
+        let mut secret_updated = false;
 
         for (key, _, new_value) in &pending {
-            if !api_key_field.is_empty() && key == api_key_field && !new_value.starts_with("keyring:") {
-                api_key_updated = true;
+            if fields::fields_for(tool_name)
+                .iter()
+                .any(|field| field.key == key && field.secret)
+                && !new_value.starts_with("keyring:")
+            {
+                secret_updated = true;
             }
             updated_fields.insert(key.clone(), new_value.clone());
         }
 
         // Encode API key if updated
-        if api_key_updated {
+        if secret_updated {
             let use_kr = prompts::prompt_use_keyring(params.use_keyring, params.no_keyring)?;
             if use_kr {
                 encode_api_key_in_fields(tool_name, &name, &mut updated_fields, true);
@@ -706,11 +713,16 @@ fn cmd_config(
     Ok(())
 }
 
-fn status_line(label: &str, tool: &config::ToolConfig) -> String {
+fn status_line(label: &str, tool_name: &str, tool: &config::ToolConfig) -> String {
     let info = if tool.providers.is_empty() {
         "not configured".to_string()
     } else if let Some(p) = config::get_active_provider(tool) {
-        format!("{} ({})", tool.active, p.base_url())
+        let detail = if tool_name == "agy" {
+            p.get("id_token_email").unwrap_or("")
+        } else {
+            p.base_url()
+        };
+        format!("{} ({})", tool.active, detail)
     } else {
         format!("unknown ({})", tool.active)
     };
@@ -719,9 +731,9 @@ fn status_line(label: &str, tool: &config::ToolConfig) -> String {
 
 fn cmd_status() -> Result<(), AcsError> {
     let cfg = load_config_with_defaults()?;
-    println!("{}", status_line("Claude:", &cfg.claude));
-    println!("{}", status_line("Codex:", &cfg.codex));
-    println!("{}", status_line("Gemini:", &cfg.gemini));
+    println!("{}", status_line("Claude:", "claude", &cfg.claude));
+    println!("{}", status_line("Codex:", "codex", &cfg.codex));
+    println!("{}", status_line("Agy:", "agy", &cfg.agy));
     Ok(())
 }
 
@@ -1048,7 +1060,7 @@ mod tests {
     }
 
     #[test]
-    fn test_cmd_add_codex_writes_default_context_limits() {
+    fn test_cmd_add_codex_leaves_model_limits_unset() {
         let dir = setup_temp_home();
         let _guard = home_lock();
         env::set_var("HOME", dir.to_str().unwrap());
@@ -1066,12 +1078,12 @@ mod tests {
         }).unwrap();
 
         let provider = &cfg.codex.providers["prod"];
-        assert_eq!(provider.get("model_context_window"), Some("1000000"));
-        assert_eq!(provider.get("model_auto_compact_token_limit"), Some("900000"));
+        assert_eq!(provider.get("model_context_window"), None);
+        assert_eq!(provider.get("model_auto_compact_token_limit"), None);
 
         let native = codex::read_config("~/.codex").unwrap();
-        assert_eq!(native["model_context_window"].as_integer(), Some(1_000_000));
-        assert_eq!(native["model_auto_compact_token_limit"].as_integer(), Some(900_000));
+        assert!(native.get("model_context_window").is_none());
+        assert!(native.get("model_auto_compact_token_limit").is_none());
     }
 
     #[test]

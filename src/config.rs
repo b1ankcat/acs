@@ -10,7 +10,7 @@ pub struct AcsConfig {
     #[serde(default)]
     pub codex: ToolConfig,
     #[serde(default)]
-    pub gemini: ToolConfig,
+    pub agy: ToolConfig,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -91,7 +91,6 @@ impl Provider {
         self.fields
             .get("ANTHROPIC_BASE_URL")
             .or_else(|| self.fields.get("base_url"))
-            .or_else(|| self.fields.get("GOOGLE_GEMINI_BASE_URL"))
             .map(|s| s.as_str())
             .unwrap_or("")
     }
@@ -113,7 +112,7 @@ impl Provider {
         let key = match tool {
             "claude" => "ANTHROPIC_BASE_URL",
             "codex" => "base_url",
-            "gemini" => "GOOGLE_GEMINI_BASE_URL",
+            "agy" => return,
             _ => return,
         };
         self.fields.insert(key.to_string(), url);
@@ -123,7 +122,7 @@ impl Provider {
         match tool_name {
             "claude" => self.fields.get("ANTHROPIC_MODEL").map(String::as_str),
             "codex" => self.fields.get("model").map(String::as_str),
-            "gemini" => self.fields.get("GEMINI_MODEL").map(String::as_str),
+            "agy" => None,
             _ => None,
         }
     }
@@ -139,8 +138,21 @@ pub fn load_config() -> Result<AcsConfig, AcsError> {
     let path = config_path()?;
     let content = std::fs::read_to_string(&path)
         .map_err(|e| ConfigError::load(&path, e))?;
-    let config: AcsConfig = toml::from_str(&content)
+    let mut config: AcsConfig = toml::from_str(&content)
         .map_err(|e| ConfigError::parse(&path, e.to_string()))?;
+    for provider in config.codex.providers.values_mut() {
+        if !provider.fields.contains_key("experimental_bearer_token") {
+            if let Some(token) = provider.fields.remove("openai_api_key") {
+                provider
+                    .fields
+                    .insert("experimental_bearer_token".to_string(), token);
+            }
+        } else {
+            provider.fields.remove("openai_api_key");
+        }
+        provider.fields.remove("requires_openai_auth");
+        provider.fields.remove("disable_response_storage");
+    }
     Ok(config)
 }
 
@@ -237,10 +249,10 @@ pub fn auto_import_defaults(config: &mut AcsConfig) -> Result<(), AcsError> {
         config.codex.active = default_active();
     }
 
-    let gemini_dir = home_path.join(".gemini");
-    if let Some(provider) = crate::import_::parse_gemini_native(&gemini_dir)? {
-        config.gemini.providers.insert(default_active(), provider);
-        config.gemini.active = default_active();
+    let agy_dir = home_path.join(".gemini/antigravity-cli");
+    if let Some(provider) = crate::import_::parse_agy_native(&agy_dir)? {
+        config.agy.providers.insert(default_active(), provider);
+        config.agy.active = default_active();
     }
 
     Ok(())
@@ -250,7 +262,7 @@ pub fn ensure_tool_defaults(config: &mut AcsConfig) {
     for (tool, default_home) in [
         (&mut config.claude, "~/.claude"),
         (&mut config.codex, "~/.codex"),
-        (&mut config.gemini, "~/.gemini"),
+        (&mut config.agy, "~/.gemini/antigravity-cli"),
     ] {
         if tool.home.is_empty() {
             tool.home = default_home.to_string();
@@ -312,7 +324,7 @@ impl AcsConfig {
         match tool_name {
             "claude" => &self.claude,
             "codex" => &self.codex,
-            "gemini" => &self.gemini,
+            "agy" => &self.agy,
             _ => unreachable!(),
         }
     }
@@ -321,7 +333,7 @@ impl AcsConfig {
         match tool_name {
             "claude" => &mut self.claude,
             "codex" => &mut self.codex,
-            "gemini" => &mut self.gemini,
+            "agy" => &mut self.agy,
             _ => unreachable!(),
         }
     }
@@ -443,7 +455,7 @@ mod tests {
                     "base_url".to_string(),
                     "https://api.openai.com/v1".to_string(),
                 );
-                f.insert("openai_api_key".to_string(), "sk-openai-key".to_string());
+                f.insert("experimental_bearer_token".to_string(), "sk-openai-key".to_string());
                 f.insert("model".to_string(), "gpt-5.5".to_string());
                 f
             }),
@@ -457,14 +469,14 @@ mod tests {
         let p = &loaded.claude.providers["anthropic-prod"];
         assert_eq!(p.base_url(), "https://api.anthropic.com");
         assert_eq!(p.get("ANTHROPIC_AUTH_TOKEN"), Some("sk-ant-secret"));
-        assert_eq!(p.get("openai_api_key"), None);
+        assert_eq!(p.get("experimental_bearer_token"), None);
         assert_eq!(p.model("claude"), Some("claude-sonnet-4-6"));
 
         assert_eq!(loaded.codex.home, "~/.codex");
         assert_eq!(loaded.codex.active, "openai-prod");
         assert_eq!(loaded.codex.providers.len(), 1);
         let cp = &loaded.codex.providers["openai-prod"];
-        assert_eq!(cp.get("openai_api_key"), Some("sk-openai-key"));
+        assert_eq!(cp.get("experimental_bearer_token"), Some("sk-openai-key"));
         assert_eq!(cp.model("codex"), Some("gpt-5.5"));
     }
 
@@ -515,11 +527,11 @@ mod tests {
                 "base_url".to_string(),
                 "https://api.openai.com/v1".to_string(),
             );
-            f.insert("openai_api_key".to_string(), "sk-openai-secret".to_string());
+            f.insert("experimental_bearer_token".to_string(), "sk-openai-secret".to_string());
             f
         });
         let toml_str = toml::to_string_pretty(&provider).unwrap();
-        assert!(toml_str.contains("openai_api_key"));
+        assert!(toml_str.contains("experimental_bearer_token"));
         assert!(toml_str.contains("sk-openai-secret"));
         assert!(!toml_str.contains("ANTHROPIC_AUTH_TOKEN"));
     }
@@ -529,13 +541,13 @@ mod tests {
         let toml_str = r#"
 ANTHROPIC_BASE_URL = "https://example.com"
 ANTHROPIC_AUTH_TOKEN = "tok"
-openai_api_key = "key"
+experimental_bearer_token = "key"
 model = "m1"
 "#;
         let provider: Provider = toml::from_str(toml_str).unwrap();
         assert_eq!(provider.base_url(), "https://example.com");
         assert_eq!(provider.get("ANTHROPIC_AUTH_TOKEN"), Some("tok"));
-        assert_eq!(provider.get("openai_api_key"), Some("key"));
+        assert_eq!(provider.get("experimental_bearer_token"), Some("key"));
         assert_eq!(provider.get("model"), Some("m1"));
     }
 
@@ -546,7 +558,7 @@ base_url = "https://example.com"
 "#;
         let provider: Provider = toml::from_str(toml_str).unwrap();
         assert!(provider.get("ANTHROPIC_AUTH_TOKEN").is_none());
-        assert!(provider.get("openai_api_key").is_none());
+        assert!(provider.get("experimental_bearer_token").is_none());
         assert!(provider.get("model").is_none());
     }
 
@@ -641,7 +653,7 @@ base_url = "https://example.com"
                 active: "custom-codex".to_string(),
                 providers: HashMap::new(),
             },
-            gemini: ToolConfig::default(),
+            agy: ToolConfig::default(),
         };
         ensure_tool_defaults(&mut cfg);
         assert_eq!(cfg.claude.home, "/custom/claude");
@@ -688,7 +700,7 @@ base_url = "https://example.com"
         });
         assert_eq!(p.model("claude"), Some("claude-opus-4-7"));
         assert_eq!(p.model("codex"), None);
-        assert_eq!(p.model("gemini"), None);
+        assert_eq!(p.model("agy"), None);
     }
 
     #[test]
@@ -703,13 +715,13 @@ base_url = "https://example.com"
     }
 
     #[test]
-    fn test_provider_model_gemini() {
+    fn test_provider_model_agy_is_empty() {
         let p = make_provider({
             let mut f = HashMap::new();
-            f.insert("GEMINI_MODEL".to_string(), "gemini-2.5-pro".to_string());
+            f.insert("id_token_email".to_string(), "user@example.com".to_string());
             f
         });
-        assert_eq!(p.model("gemini"), Some("gemini-2.5-pro"));
+        assert_eq!(p.model("agy"), None);
         assert_eq!(p.model("claude"), None);
     }
 
@@ -759,7 +771,7 @@ base_url = "https://example.com"
         assert_eq!(p.model("claude"), Some("claude-sonnet-4-6"));
         assert_eq!(cfg.claude.active, "default");
         assert!(cfg.codex.providers.is_empty());
-        assert!(cfg.gemini.providers.is_empty());
+        assert!(cfg.agy.providers.is_empty());
     }
 
     #[test]
@@ -795,12 +807,11 @@ base_url = "https://example.com"
 
     #[test]
     fn test_provider_base_url_priority() {
-        // ANTHROPIC_BASE_URL takes priority over base_url over GOOGLE_GEMINI_BASE_URL
+        // ANTHROPIC_BASE_URL takes priority over base_url.
         let p = make_provider({
             let mut f = HashMap::new();
             f.insert("ANTHROPIC_BASE_URL".to_string(), "https://claude.example.com".to_string());
             f.insert("base_url".to_string(), "https://codex.example.com".to_string());
-            f.insert("GOOGLE_GEMINI_BASE_URL".to_string(), "https://gemini.example.com".to_string());
             f
         });
         assert_eq!(p.base_url(), "https://claude.example.com");
@@ -808,20 +819,12 @@ base_url = "https://example.com"
         let p2 = make_provider({
             let mut f = HashMap::new();
             f.insert("base_url".to_string(), "https://codex.example.com".to_string());
-            f.insert("GOOGLE_GEMINI_BASE_URL".to_string(), "https://gemini.example.com".to_string());
             f
         });
         assert_eq!(p2.base_url(), "https://codex.example.com");
 
-        let p3 = make_provider({
-            let mut f = HashMap::new();
-            f.insert("GOOGLE_GEMINI_BASE_URL".to_string(), "https://gemini.example.com".to_string());
-            f
-        });
-        assert_eq!(p3.base_url(), "https://gemini.example.com");
-
-        let p4 = make_provider(HashMap::new());
-        assert_eq!(p4.base_url(), "");
+        let p3 = make_provider(HashMap::new());
+        assert_eq!(p3.base_url(), "");
     }
 
     #[test]
@@ -841,50 +844,44 @@ requires_openai_auth = true
 [model_providers.custom]
 name = "custom"
 base_url = "https://custom.openai.com"
+experimental_bearer_token = "sk-codex-import"
 requires_openai_auth = true
 wire_api = "responses"
 "#;
         fs::write(codex_dir.join("config.toml"), config).unwrap();
-        fs::write(
-            codex_dir.join("auth.json"),
-            r#"{"OPENAI_API_KEY": "sk-codex-import"}"#,
-        )
-        .unwrap();
-
         let mut cfg = AcsConfig::default();
         auto_import_defaults(&mut cfg).unwrap();
 
         assert_eq!(cfg.codex.providers.len(), 1);
         let p = &cfg.codex.providers["default"];
         assert_eq!(p.base_url(), "https://custom.openai.com");
-        assert_eq!(p.get("openai_api_key"), Some("sk-codex-import"));
+        assert_eq!(p.get("experimental_bearer_token"), Some("sk-codex-import"));
         assert_eq!(p.model("codex"), Some("gpt-5.5"));
         assert_eq!(cfg.codex.active, "default");
     }
 
     #[test]
-    fn test_auto_import_from_existing_gemini_config() {
+    fn test_auto_import_from_existing_agy_config() {
         let dir = setup_temp_home();
         let _guard = home_lock();
         env::set_var("HOME", dir.to_str().unwrap());
 
-        let gemini_dir = dir.join(".gemini");
-        fs::create_dir_all(&gemini_dir).unwrap();
+        let agy_dir = dir.join(".gemini/antigravity-cli");
+        fs::create_dir_all(&agy_dir).unwrap();
         fs::write(
-            gemini_dir.join(".env"),
-            "GOOGLE_GEMINI_BASE_URL=https://gemini.googleapis.com\nGEMINI_API_KEY=g-import-key\nGEMINI_MODEL=gemini-2.5-pro\n",
+            agy_dir.join("antigravity-oauth-token"),
+            r#"{"auth_method":"consumer","id_token_email":"import@example.com","token":"agy-import-token"}"#,
         )
         .unwrap();
 
         let mut cfg = AcsConfig::default();
         auto_import_defaults(&mut cfg).unwrap();
 
-        assert_eq!(cfg.gemini.providers.len(), 1);
-        let p = &cfg.gemini.providers["default"];
-        assert_eq!(p.base_url(), "https://gemini.googleapis.com");
-        assert_eq!(p.get("GEMINI_API_KEY"), Some("g-import-key"));
-        assert_eq!(p.model("gemini"), Some("gemini-2.5-pro"));
-        assert_eq!(cfg.gemini.active, "default");
+        assert_eq!(cfg.agy.providers.len(), 1);
+        let p = &cfg.agy.providers["default"];
+        assert_eq!(p.get("id_token_email"), Some("import@example.com"));
+        assert_eq!(p.get("token"), Some("agy-import-token"));
+        assert_eq!(cfg.agy.active, "default");
     }
 
     #[test]

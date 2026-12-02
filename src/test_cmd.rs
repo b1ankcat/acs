@@ -56,7 +56,6 @@ fn apply_for(tool: &str, home: &str, p: &Provider) -> Result<(), AcsError> {
     match tool {
         "claude" => crate::claude::apply_provider(home, p),
         "codex" => crate::codex::apply_provider(home, p),
-        "gemini" => crate::gemini::apply_provider(home, p),
         _ => unreachable!(),
     }
 }

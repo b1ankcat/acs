@@ -22,7 +22,7 @@ pub fn import_from_toml(path: &str, cfg: &mut config::AcsConfig, force: bool) ->
     for (target, source) in [
         (&mut cfg.claude, &imported.claude),
         (&mut cfg.codex, &imported.codex),
-        (&mut cfg.gemini, &imported.gemini),
+        (&mut cfg.agy, &imported.agy),
     ] {
         for (name, provider) in &source.providers {
             if config::validate_provider_name(name).is_err() {
@@ -55,9 +55,9 @@ pub(crate) fn parse_claude_native(dir: &Path) -> Result<Option<Provider>, AcsErr
     let mut fields = std::collections::HashMap::new();
 
     for key in &[
-        "ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_MODEL",
+        "ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_MODEL",
         "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL",
-        "CLAUDE_CODE_SUBAGENT_MODEL",
+        "CLAUDE_CODE_SUBAGENT_MODEL", "CLAUDE_CODE_SUBAGENT_MODEL_FORCE", "CLAUDE_CODE_MAX_CONTEXT_TOKENS",
     ] {
         if let Some(v) = env.and_then(|e| e.get(*key).and_then(|v| v.as_str())) {
             if !v.is_empty() {
@@ -71,25 +71,11 @@ pub(crate) fn parse_claude_native(dir: &Path) -> Result<Option<Provider>, AcsErr
 }
 
 pub(crate) fn parse_codex_native(dir: &Path) -> Result<Option<Provider>, AcsError> {
-    let auth_path = dir.join("auth.json");
     let config_path = dir.join("config.toml");
 
     let mut fields = std::collections::HashMap::new();
 
-    if auth_path.exists() {
-        let content = std::fs::read_to_string(&auth_path)
-            .map_err(|e| ImportError::read(&auth_path, e))?;
-        let json: serde_json::Value =
-            serde_json::from_str(&content)
-                .map_err(|e| ImportError::parse(&auth_path, e.to_string()))?;
-        if let Some(key) = json.get("OPENAI_API_KEY").and_then(|v| v.as_str()) {
-            fields.insert("openai_api_key".to_string(), key.to_string());
-        }
-    }
-
     if !config_path.exists() {
-        // No config.toml — if we read an API key from auth.json, we still can't
-        // produce a usable provider without a base_url. Return None.
         return Ok(None);
     }
     let content = std::fs::read_to_string(&config_path)
@@ -102,20 +88,31 @@ pub(crate) fn parse_codex_native(dir: &Path) -> Result<Option<Provider>, AcsErro
         let active_name = toml_val.get("model_provider").and_then(|v| v.as_str()).unwrap_or("");
         let active_entry = mp_table.get(active_name).or_else(|| mp_table.values().next());
         if let Some(t) = active_entry.and_then(|v| v.as_table()) {
-            for key in &["base_url", "wire_api", "name"] {
+            for key in &["base_url", "wire_api", "name", "experimental_bearer_token"] {
                 if let Some(v) = t.get(*key).and_then(|v| v.as_str()) {
                     if !v.is_empty() {
                         fields.insert(key.to_string(), v.to_string());
                     }
                 }
             }
-            if let Some(v) = t.get("requires_openai_auth").and_then(|v| v.as_bool()) {
-                fields.insert("requires_openai_auth".to_string(), v.to_string());
+            if let Some(v) = t.get("http_headers") {
+                let json = serde_json::to_string(v)
+                    .map_err(|e| ImportError::parse(&config_path, e.to_string()))?;
+                fields.insert("http_headers".to_string(), json);
             }
         }
     }
 
-    for key in &["model", "model_provider", "model_reasoning_effort", "model_context_window", "model_auto_compact_token_limit"] {
+    for key in &[
+        "model",
+        "model_provider",
+        "model_reasoning_effort",
+        "model_reasoning_summary",
+        "model_verbosity",
+        "model_context_window",
+        "model_auto_compact_token_limit",
+        "model_auto_compact_token_limit_scope",
+    ] {
         if let Some(v) = toml_val.get(*key) {
             let text = match v {
                 toml::Value::String(s) => s.clone(),
@@ -129,43 +126,16 @@ pub(crate) fn parse_codex_native(dir: &Path) -> Result<Option<Provider>, AcsErro
             }
         }
     }
-    if let Some(v) = toml_val
-        .get("disable_response_storage")
-        .and_then(|v| v.as_bool())
-    {
-        fields.insert("disable_response_storage".to_string(), v.to_string());
-    }
-    if let Some(v) = toml_val
-        .get("requires_openai_auth")
-        .and_then(|v| v.as_bool())
-    {
-        fields.insert("requires_openai_auth".to_string(), v.to_string());
-    }
-
     // A provider without base_url is unusable; treat as nothing to import.
     Ok(if fields.contains_key("base_url") { Some(Provider { fields, ..Default::default() }) } else { None })
 }
 
-pub(crate) fn parse_gemini_native(dir: &Path) -> Result<Option<Provider>, AcsError> {
-    let env_path = dir.join(".env");
-    if !env_path.exists() {
+pub(crate) fn parse_agy_native(dir: &Path) -> Result<Option<Provider>, AcsError> {
+    let token_path = dir.join("antigravity-oauth-token");
+    if !token_path.exists() {
         return Ok(None);
     }
-    let content = std::fs::read_to_string(&env_path)
-        .map_err(|e| ImportError::read(&env_path, e))?;
-    let env_map = crate::gemini::parse_env(&content);
-
-    let mut fields = std::collections::HashMap::new();
-    for key in &["GOOGLE_GEMINI_BASE_URL", "GEMINI_API_KEY", "GEMINI_MODEL"] {
-        if let Some(val) = env_map.get(*key) {
-            if !val.is_empty() {
-                fields.insert(key.to_string(), val.clone());
-            }
-        }
-    }
-
-    // A provider without base URL is unusable; treat as nothing to import.
-    Ok(if fields.contains_key("GOOGLE_GEMINI_BASE_URL") { Some(Provider { fields, fallback_urls: vec![] }) } else { None })
+    crate::agy::parse_native(dir)
 }
 
 #[cfg(test)]
@@ -212,7 +182,7 @@ ANTHROPIC_MODEL = "claude-sonnet-4-6"
 
 [codex.providers.my-codex]
 base_url = "https://api.openai.com/v1"
-openai_api_key = "sk-openai-456"
+experimental_bearer_token = "sk-openai-456"
 model = "gpt-5.5"
 "#;
         fs::write(&toml_path, toml_content).unwrap();
@@ -224,7 +194,7 @@ model = "gpt-5.5"
         assert_eq!(cfg.claude.providers.len(), 1);
         assert_eq!(cfg.claude.providers["my-claude"].base_url(), "https://api.anthropic.com");
         assert_eq!(cfg.codex.providers.len(), 1);
-        assert_eq!(cfg.codex.providers["my-codex"].get("openai_api_key"), Some("sk-openai-456"));
+        assert_eq!(cfg.codex.providers["my-codex"].get("experimental_bearer_token"), Some("sk-openai-456"));
     }
 
     #[test]
@@ -312,17 +282,19 @@ ANTHROPIC_AUTH_TOKEN = "new-token"
     fn test_parse_codex_native_roundtrip() {
         let dir = setup_temp_dir();
         let _guard = home_lock();
-        fs::write(dir.join("auth.json"), r#"{"OPENAI_API_KEY": "sk-openai"}"#).unwrap();
         fs::write(dir.join("config.toml"), r#"
 model_provider = "p"
 model = "gpt-5.5"
 
 [model_providers.p]
 base_url = "https://api.openai.com/v1"
+experimental_bearer_token = "sk-openai"
+http_headers = { X-Key = "header-value" }
 "#).unwrap();
 
         let parsed = parse_codex_native(&dir).unwrap().unwrap();
-        assert_eq!(parsed.get("openai_api_key"), Some("sk-openai"));
+        assert_eq!(parsed.get("experimental_bearer_token"), Some("sk-openai"));
+        assert_eq!(parsed.get("http_headers"), Some(r#"{"X-Key":"header-value"}"#));
         assert_eq!(parsed.get("model"), Some("gpt-5.5"));
         assert_eq!(parsed.get("base_url"), Some("https://api.openai.com/v1"));
     }
@@ -331,7 +303,6 @@ base_url = "https://api.openai.com/v1"
     fn test_parse_codex_native_missing_base_url_returns_none() {
         let dir = setup_temp_dir();
         let _guard = home_lock();
-        fs::write(dir.join("auth.json"), r#"{"OPENAI_API_KEY": "sk-openai"}"#).unwrap();
         fs::write(dir.join("config.toml"), "model_provider = \"p\"\nmodel = \"gpt-5.5\"\n").unwrap();
 
         // No base_url in model_providers → unusable provider, return None
@@ -339,23 +310,23 @@ base_url = "https://api.openai.com/v1"
     }
 
     #[test]
-    fn test_parse_gemini_native_roundtrip() {
+    fn test_parse_agy_native_roundtrip() {
         let dir = setup_temp_dir();
         let _guard = home_lock();
-        fs::write(dir.join(".env"), "GOOGLE_GEMINI_BASE_URL=https://api.example.com\nGEMINI_API_KEY=g-key-123\n").unwrap();
+        fs::write(dir.join("antigravity-oauth-token"), r#"{"auth_method":"consumer","id_token_email":"user@example.com","token":"agy-token"}"#).unwrap();
 
-        let parsed = parse_gemini_native(&dir).unwrap().unwrap();
-        assert_eq!(parsed.base_url(), "https://api.example.com");
-        assert_eq!(parsed.get("GEMINI_API_KEY"), Some("g-key-123"));
+        let parsed = parse_agy_native(&dir).unwrap().unwrap();
+        assert_eq!(parsed.get("id_token_email"), Some("user@example.com"));
+        assert_eq!(parsed.get("token"), Some("agy-token"));
     }
 
     #[test]
-    fn test_parse_gemini_native_missing_base_url_returns_none() {
+    fn test_parse_agy_native_missing_required_field_returns_none() {
         let dir = setup_temp_dir();
         let _guard = home_lock();
-        fs::write(dir.join(".env"), "GEMINI_API_KEY=g-key-only\n").unwrap();
+        fs::write(dir.join("antigravity-oauth-token"), r#"{"auth_method":"consumer","id_token_email":"user@example.com"}"#).unwrap();
 
-        assert!(parse_gemini_native(&dir).unwrap().is_none());
+        assert!(parse_agy_native(&dir).unwrap().is_none());
     }
 
     #[test]
@@ -393,9 +364,9 @@ base_url = "https://api.openai.com/v1"
     }
 
     #[test]
-    fn test_parse_gemini_native_missing_dir() {
+    fn test_parse_agy_native_missing_dir() {
         let dir = setup_temp_dir();
         let _guard = home_lock();
-        assert!(parse_gemini_native(&dir).unwrap().is_none());
+        assert!(parse_agy_native(&dir).unwrap().is_none());
     }
 }

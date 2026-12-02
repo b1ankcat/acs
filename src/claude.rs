@@ -33,9 +33,13 @@ pub fn apply_provider(home: &str, provider: &Provider) -> Result<(), AcsError> {
         .ok_or_else(|| ConfigError::parse(&sp, "settings.json env is not a JSON object"))?;
 
     let claude_keys = [
+        "ANTHROPIC_API_KEY",
         "ANTHROPIC_AUTH_TOKEN",
         "ANTHROPIC_MODEL",
+        "ANTHROPIC_DEFAULT_MODEL",
         "CLAUDE_CODE_SUBAGENT_MODEL",
+        "CLAUDE_CODE_SUBAGENT_MODEL_FORCE",
+        "CLAUDE_CODE_MAX_CONTEXT_TOKENS",
         "ANTHROPIC_DEFAULT_HAIKU_MODEL",
         "ANTHROPIC_DEFAULT_SONNET_MODEL",
         "ANTHROPIC_DEFAULT_OPUS_MODEL",
@@ -55,7 +59,7 @@ pub fn apply_provider(home: &str, provider: &Provider) -> Result<(), AcsError> {
         }
         if !val.is_empty() {
             // Decode API key if stored in keyring
-            let decoded_val = if key == "ANTHROPIC_AUTH_TOKEN" {
+            let decoded_val = if key == "ANTHROPIC_API_KEY" || key == "ANTHROPIC_AUTH_TOKEN" {
                 crate::keyring::decode_api_key(val)
                     .unwrap_or_else(|e| {
                         eprintln!("Warning: failed to read API key from keyring: {}. Using value as-is.", e);

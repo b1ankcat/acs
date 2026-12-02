@@ -84,7 +84,7 @@ fn install_completions() -> Result<(), Box<dyn std::error::Error>> {
 fn detect_shell() -> Option<String> {
     // Try SHELL environment variable first
     if let Ok(shell) = std::env::var("SHELL") {
-        if let Some(name) = shell.split('/').last() {
+        if let Some(name) = shell.split('/').next_back() {
             return Some(name.to_string());
         }
     }

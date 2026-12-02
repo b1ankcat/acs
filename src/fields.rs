@@ -18,9 +18,6 @@ pub struct FieldDef {
     pub from_name: bool,
 }
 
-pub const DEFAULT_MODEL_CONTEXT_WINDOW: &str = "1000000";
-pub const DEFAULT_MODEL_AUTO_COMPACT_TOKEN_LIMIT: &str = "900000";
-
 impl FieldDef {
     /// Returns true if this field should appear in interactive prompts (not auto-filled).
     pub fn is_promptable(&self) -> bool {
@@ -30,9 +27,13 @@ impl FieldDef {
 
 pub static CLAUDE_FIELDS: &[FieldDef] = &[
     FieldDef { key: "ANTHROPIC_BASE_URL", arg: "base-url", required: true, secret: false, default: None, editable_default: false, from_name: false },
-    FieldDef { key: "ANTHROPIC_AUTH_TOKEN", arg: "api-key", required: false, secret: true, default: None, editable_default: false, from_name: false },
+    FieldDef { key: "ANTHROPIC_API_KEY", arg: "api-key", required: false, secret: true, default: None, editable_default: false, from_name: false },
+    FieldDef { key: "ANTHROPIC_AUTH_TOKEN", arg: "auth-token", required: false, secret: true, default: None, editable_default: false, from_name: false },
     FieldDef { key: "ANTHROPIC_MODEL", arg: "model", required: false, secret: false, default: None, editable_default: false, from_name: false },
+    FieldDef { key: "ANTHROPIC_DEFAULT_MODEL", arg: "default-model", required: false, secret: false, default: None, editable_default: false, from_name: false },
     FieldDef { key: "CLAUDE_CODE_SUBAGENT_MODEL", arg: "subagent-model", required: false, secret: false, default: None, editable_default: false, from_name: false },
+    FieldDef { key: "CLAUDE_CODE_SUBAGENT_MODEL_FORCE", arg: "subagent-model-force", required: false, secret: false, default: None, editable_default: false, from_name: false },
+    FieldDef { key: "CLAUDE_CODE_MAX_CONTEXT_TOKENS", arg: "max-context-tokens", required: false, secret: false, default: None, editable_default: false, from_name: false },
     FieldDef { key: "ANTHROPIC_DEFAULT_HAIKU_MODEL", arg: "haiku-model", required: false, secret: false, default: None, editable_default: false, from_name: false },
     FieldDef { key: "ANTHROPIC_DEFAULT_SONNET_MODEL", arg: "sonnet-model", required: false, secret: false, default: None, editable_default: false, from_name: false },
     FieldDef { key: "ANTHROPIC_DEFAULT_OPUS_MODEL", arg: "opus-model", required: false, secret: false, default: None, editable_default: false, from_name: false },
@@ -44,7 +45,11 @@ pub static CODEX_FIELDS: &[FieldDef] = &[
         default: None, editable_default: false, from_name: false,
     },
     FieldDef {
-        key: "openai_api_key", arg: "api-key", required: false, secret: true,
+        key: "experimental_bearer_token", arg: "experimental-bearer-token", required: false, secret: true,
+        default: None, editable_default: false, from_name: false,
+    },
+    FieldDef {
+        key: "http_headers", arg: "http-headers", required: false, secret: false,
         default: None, editable_default: false, from_name: false,
     },
     FieldDef {
@@ -56,24 +61,28 @@ pub static CODEX_FIELDS: &[FieldDef] = &[
         default: None, editable_default: false, from_name: false,
     },
     FieldDef {
+        key: "model_reasoning_summary", arg: "reasoning-summary", required: false, secret: false,
+        default: None, editable_default: false, from_name: false,
+    },
+    FieldDef {
+        key: "model_verbosity", arg: "verbosity", required: false, secret: false,
+        default: None, editable_default: false, from_name: false,
+    },
+    FieldDef {
         key: "model_context_window", arg: "model-context-window", required: false, secret: false,
-        default: Some(DEFAULT_MODEL_CONTEXT_WINDOW), editable_default: true, from_name: false,
+        default: None, editable_default: false, from_name: false,
     },
     FieldDef {
         key: "model_auto_compact_token_limit", arg: "model-auto-compact-token-limit", required: false, secret: false,
-        default: Some(DEFAULT_MODEL_AUTO_COMPACT_TOKEN_LIMIT), editable_default: true, from_name: false,
+        default: None, editable_default: false, from_name: false,
+    },
+    FieldDef {
+        key: "model_auto_compact_token_limit_scope", arg: "model-auto-compact-token-limit-scope", required: false, secret: false,
+        default: None, editable_default: false, from_name: false,
     },
     FieldDef {
         key: "model_provider", arg: "", required: false, secret: false,
         default: None, editable_default: false, from_name: true,
-    },
-    FieldDef {
-        key: "disable_response_storage", arg: "", required: false, secret: false,
-        default: Some("true"), editable_default: false, from_name: false,
-    },
-    FieldDef {
-        key: "requires_openai_auth", arg: "", required: false, secret: false,
-        default: Some("true"), editable_default: false, from_name: false,
     },
     FieldDef {
         key: "wire_api", arg: "", required: false, secret: false,
@@ -81,17 +90,17 @@ pub static CODEX_FIELDS: &[FieldDef] = &[
     },
 ];
 
-pub static GEMINI_FIELDS: &[FieldDef] = &[
-    FieldDef { key: "GOOGLE_GEMINI_BASE_URL", arg: "base-url", required: true, secret: false, default: None, editable_default: false, from_name: false },
-    FieldDef { key: "GEMINI_API_KEY", arg: "api-key", required: false, secret: true, default: None, editable_default: false, from_name: false },
-    FieldDef { key: "GEMINI_MODEL", arg: "model", required: false, secret: false, default: None, editable_default: false, from_name: false },
+pub static AGY_FIELDS: &[FieldDef] = &[
+    FieldDef { key: "auth_method", arg: "auth-method", required: false, secret: false, default: Some("consumer"), editable_default: true, from_name: false },
+    FieldDef { key: "id_token_email", arg: "id-token-email", required: true, secret: false, default: None, editable_default: false, from_name: false },
+    FieldDef { key: "token", arg: "token", required: true, secret: true, default: None, editable_default: false, from_name: false },
 ];
 
 pub fn fields_for(tool_name: &str) -> &'static [FieldDef] {
     match tool_name {
         "claude" => CLAUDE_FIELDS,
         "codex"  => CODEX_FIELDS,
-        "gemini" => GEMINI_FIELDS,
+        "agy"    => AGY_FIELDS,
         _        => panic!("unknown tool (programmer error): {}", tool_name),
     }
 }
@@ -104,24 +113,34 @@ pub fn validate_provider_fields(
         return Ok(());
     }
 
-    let context_window = parse_positive_integer(
-        "model_context_window",
-        values
-            .get("model_context_window")
-            .map(String::as_str)
-            .unwrap_or(DEFAULT_MODEL_CONTEXT_WINDOW),
-    )?;
-    let auto_compact_limit = parse_positive_integer(
-        "model_auto_compact_token_limit",
-        values
-            .get("model_auto_compact_token_limit")
-            .map(String::as_str)
-            .unwrap_or(DEFAULT_MODEL_AUTO_COMPACT_TOKEN_LIMIT),
-    )?;
-    if auto_compact_limit >= context_window {
-        return Err(
-            "model_auto_compact_token_limit must be less than model_context_window".to_string(),
-        );
+    if let Some(headers) = values.get("http_headers") {
+        let object = serde_json::from_str::<serde_json::Value>(headers)
+            .map_err(|_| "http_headers must be a JSON object".to_string())?;
+        if !object.is_object()
+            || object
+                .as_object()
+                .unwrap()
+                .values()
+                .any(|value| !value.is_string())
+        {
+            return Err("http_headers must be a JSON object with string values".to_string());
+        }
+    }
+
+    let context_window = values
+        .get("model_context_window")
+        .map(|value| parse_positive_integer("model_context_window", value))
+        .transpose()?;
+    let auto_compact_limit = values
+        .get("model_auto_compact_token_limit")
+        .map(|value| parse_positive_integer("model_auto_compact_token_limit", value))
+        .transpose()?;
+    if let (Some(auto_compact_limit), Some(context_window)) = (auto_compact_limit, context_window) {
+        if auto_compact_limit >= context_window {
+            return Err(
+                "model_auto_compact_token_limit must be less than model_context_window".to_string(),
+            );
+        }
     }
     Ok(())
 }
@@ -141,8 +160,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_each_tool_has_required_base_url() {
-        for tool in ["claude", "codex", "gemini"] {
+    fn test_network_tools_have_required_base_url() {
+        for tool in ["claude", "codex"] {
             let fields = fields_for(tool);
             assert!(
                 fields.iter().any(|f| f.arg == "base-url" && f.required),
@@ -152,12 +171,12 @@ mod tests {
     }
 
     #[test]
-    fn test_each_tool_has_api_key_secret() {
-        for tool in ["claude", "codex", "gemini"] {
+    fn test_each_tool_has_secret_credential() {
+        for tool in ["claude", "codex", "agy"] {
             let fields = fields_for(tool);
             assert!(
-                fields.iter().any(|f| f.arg == "api-key" && f.secret),
-                "{tool} should have a secret api-key field"
+                fields.iter().any(|f| f.secret),
+                "{tool} should have a secret credential field"
             );
         }
     }
@@ -172,18 +191,14 @@ mod tests {
     }
 
     #[test]
-    fn test_codex_has_auto_defaults() {
+    fn test_codex_has_documented_defaults() {
         let keys: Vec<_> = CODEX_FIELDS.iter().filter(|f| f.default.is_some()).map(|f| f.key).collect();
-        assert!(keys.contains(&"disable_response_storage"));
-        assert!(keys.contains(&"requires_openai_auth"));
         assert!(keys.contains(&"wire_api"));
-        assert!(keys.contains(&"model_context_window"));
-        assert!(keys.contains(&"model_auto_compact_token_limit"));
     }
 
     #[test]
     fn test_non_auto_optional_fields_have_nonempty_arg() {
-        for tool in ["claude", "codex", "gemini"] {
+        for tool in ["claude", "codex", "agy"] {
             for f in fields_for(tool) {
                 if !f.from_name && f.default.is_none() {
                     assert!(!f.arg.is_empty(),
@@ -198,17 +213,23 @@ mod tests {
         let values = HashMap::new();
         assert!(validate_provider_fields("codex", &values).is_ok());
 
-        let values = [
-            ("model_context_window".to_string(), "0".to_string()),
-        ]
-        .into();
+        let values = [("model_context_window".to_string(), "0".to_string())].into();
         assert!(validate_provider_fields("codex", &values).is_err());
 
         let values = [
             ("model_context_window".to_string(), "900000".to_string()),
             ("model_auto_compact_token_limit".to_string(), "900000".to_string()),
-        ]
-        .into();
+        ].into();
+        assert!(validate_provider_fields("codex", &values).is_err());
+    }
+
+    #[test]
+    fn test_validate_codex_http_headers() {
+        let values = [("http_headers".to_string(), r#"{"X-Key":"value"}"#.to_string())]
+            .into();
+        assert!(validate_provider_fields("codex", &values).is_ok());
+
+        let values = [("http_headers".to_string(), r#"["value"]"#.to_string())].into();
         assert!(validate_provider_fields("codex", &values).is_err());
     }
 }

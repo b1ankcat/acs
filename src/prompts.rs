@@ -68,7 +68,7 @@ fn mask(val: &str, secret: bool) -> &str {
 pub fn is_secret_key(key: &str) -> bool {
     fields::CLAUDE_FIELDS.iter()
         .chain(fields::CODEX_FIELDS)
-        .chain(fields::GEMINI_FIELDS)
+        .chain(fields::AGY_FIELDS)
         .any(|f| f.key == key && f.secret)
 }
 
@@ -124,7 +124,7 @@ pub fn build_add_provider_fields(
 }
 
 fn is_base_url_key(key: &str) -> bool {
-    matches!(key, "ANTHROPIC_BASE_URL" | "base_url" | "GOOGLE_GEMINI_BASE_URL")
+    matches!(key, "ANTHROPIC_BASE_URL" | "base_url")
 }
 
 /// Interactive add.
@@ -150,11 +150,11 @@ pub fn prompt_add_provider(tool_name: &str) -> Result<AddProviderInput> {
                 result.insert(f.key.to_string(), default.to_string());
             }
             if is_base_url_key(f.key) {
-                loop {
-                    match input_optional(&format!("Fallback URL {} (optional):", fallback_urls.len() + 1))? {
-                        Some(u) => fallback_urls.push(u),
-                        None => break,
-                    }
+                while let Some(u) = input_optional(&format!(
+                    "Fallback URL {} (optional):",
+                    fallback_urls.len() + 1
+                ))? {
+                    fallback_urls.push(u);
                 }
             }
             continue;
@@ -173,11 +173,11 @@ pub fn prompt_add_provider(tool_name: &str) -> Result<AddProviderInput> {
             result.insert(f.key.to_string(), v);
         }
         if is_base_url_key(f.key) {
-            loop {
-                match input_optional(&format!("Fallback URL {} (optional):", fallback_urls.len() + 1))? {
-                    Some(u) => fallback_urls.push(u),
-                    None => break,
-                }
+            while let Some(u) = input_optional(&format!(
+                "Fallback URL {} (optional):",
+                fallback_urls.len() + 1
+            ))? {
+                fallback_urls.push(u);
             }
         }
     }
@@ -295,18 +295,15 @@ pub fn prompt_config_edit(
                         println!("  Fallback URL {}: {}", i + 1, u);
                     }
                 }
-                loop {
-                    match input_optional(&format!("Add fallback URL {} (empty=done):", add_fallbacks.len() + 1))? {
-                        Some(u) => add_fallbacks.push(u),
-                        None => break,
-                    }
+                while let Some(u) = input_optional(&format!(
+                    "Add fallback URL {} (empty=done):",
+                    add_fallbacks.len() + 1
+                ))? {
+                    add_fallbacks.push(u);
                 }
                 if !provider.fallback_urls.is_empty() {
-                    loop {
-                        match input_optional("Remove fallback URL (empty=done):")? {
-                            Some(u) => remove_fallbacks.push(u),
-                            None => break,
-                        }
+                    while let Some(u) = input_optional("Remove fallback URL (empty=done):")? {
+                        remove_fallbacks.push(u);
                     }
                 }
             }
@@ -372,8 +369,9 @@ mod tests {
     #[test]
     fn test_is_secret_key() {
         assert!(is_secret_key("ANTHROPIC_AUTH_TOKEN"));
-        assert!(is_secret_key("GEMINI_API_KEY"));
-        assert!(is_secret_key("openai_api_key"));
+        assert!(is_secret_key("ANTHROPIC_API_KEY"));
+        assert!(is_secret_key("token"));
+        assert!(is_secret_key("experimental_bearer_token"));
         assert!(!is_secret_key("ANTHROPIC_MODEL"));
     }
 
@@ -382,7 +380,7 @@ mod tests {
         let args = make_args(&[("base-url", "https://api.anthropic.com"), ("api-key", "sk-k"), ("model", "m")]);
         let input = build_add_provider_fields("claude", "prod", &args, false, false).unwrap();
         assert_eq!(input.fields["ANTHROPIC_BASE_URL"], "https://api.anthropic.com");
-        assert_eq!(input.fields["ANTHROPIC_AUTH_TOKEN"], "sk-k");
+        assert_eq!(input.fields["ANTHROPIC_API_KEY"], "sk-k");
         assert_eq!(input.fields["ANTHROPIC_MODEL"], "m");
     }
 
@@ -409,19 +407,19 @@ mod tests {
     fn test_build_add_codex() {
         let args = make_args(&[
             ("base-url", "https://api.openai.com/v1"),
-            ("api-key", "sk-openai"),
+            ("experimental-bearer-token", "sk-openai"),
             ("model", "gpt-5.5"),
             ("reasoning-effort", "high"),
         ]);
         let input = build_add_provider_fields("codex", "my-codex", &args, false, false).unwrap();
         assert_eq!(input.fields["base_url"], "https://api.openai.com/v1");
-        assert_eq!(input.fields["openai_api_key"], "sk-openai");
+        assert_eq!(input.fields["experimental_bearer_token"], "sk-openai");
         assert_eq!(input.fields["model"], "gpt-5.5");
         assert_eq!(input.fields["model_reasoning_effort"], "high");
         assert_eq!(input.fields["wire_api"], "responses");
         assert_eq!(input.fields["model_provider"], "my-codex");
-        assert_eq!(input.fields["model_context_window"], "1000000");
-        assert_eq!(input.fields["model_auto_compact_token_limit"], "900000");
+        assert!(!input.fields.contains_key("model_context_window"));
+        assert!(!input.fields.contains_key("model_auto_compact_token_limit"));
     }
 
     #[test]
@@ -433,16 +431,16 @@ mod tests {
     }
 
     #[test]
-    fn test_build_add_gemini() {
+    fn test_build_add_agy() {
         let args = make_args(&[
-            ("base-url", "https://gemini.googleapis.com"),
-            ("api-key", "g-key"),
-            ("model", "gemini-2.5-pro"),
+            ("auth-method", "consumer"),
+            ("id-token-email", "user@example.com"),
+            ("token", "agy-token"),
         ]);
-        let input = build_add_provider_fields("gemini", "g", &args, false, false).unwrap();
-        assert_eq!(input.fields["GOOGLE_GEMINI_BASE_URL"], "https://gemini.googleapis.com");
-        assert_eq!(input.fields["GEMINI_API_KEY"], "g-key");
-        assert_eq!(input.fields["GEMINI_MODEL"], "gemini-2.5-pro");
+        let input = build_add_provider_fields("agy", "g", &args, false, false).unwrap();
+        assert_eq!(input.fields["auth_method"], "consumer");
+        assert_eq!(input.fields["id_token_email"], "user@example.com");
+        assert_eq!(input.fields["token"], "agy-token");
     }
 
     #[test]
